@@ -10,6 +10,7 @@ import {
   PanelLeftClose,
   PanelLeft,
   X,
+  CreditCard,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useState } from "react";
@@ -18,6 +19,7 @@ import { useSidebar } from "./sidebar-context";
 const navItems = [
   { href: "/dashboard", label: "Media", icon: Film },
   { href: "/dashboard/kits", label: "Marketing Kits", icon: ScrollText },
+  { href: "/dashboard/pricing", label: "Pricing", icon: CreditCard },
 ];
 
 export function Sidebar() {
@@ -37,7 +39,7 @@ export function Sidebar() {
           <Link
             key={item.href}
             href={item.href}
-        onClick={closeMobile}
+            onClick={closeMobile}
             className={cn(
               "group relative flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors duration-200",
               isActive
@@ -61,11 +63,13 @@ export function Sidebar() {
   );
 
   const sidebarHeader = (
-    <div className={cn(
-      "flex h-14 items-center border-b border-border/50",
-      collapsed && !mobileOpen ? "justify-center px-2" : "gap-2 px-4",
-    )}>
-      {(!collapsed || mobileOpen) ? (
+    <div
+      className={cn(
+        "flex h-14 items-center border-b border-border/50",
+        collapsed && !mobileOpen ? "justify-center px-2" : "gap-2 px-4",
+      )}
+    >
+      {!collapsed || mobileOpen ? (
         <>
           <Link href="/dashboard" className="flex items-center gap-2">
             <Logo size={28} />
@@ -122,7 +126,7 @@ export function Sidebar() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-            onClick={closeMobile}
+              onClick={closeMobile}
               className="fixed inset-0 z-40 bg-black/50 md:hidden"
             />
             <motion.aside
