@@ -79,6 +79,7 @@ export async function POST(req: NextRequest) {
         },
       ],
       mode: "subscription",
+      customer_email: user.email,
       success_url: `${origin}/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${origin}/dashboard/pricing`,
       integration_identifier: "hosted_web_pricing_page",

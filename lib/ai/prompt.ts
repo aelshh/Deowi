@@ -39,8 +39,8 @@ function getProviderChain(): ProviderConfig[] {
   }
   if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
     chain.push({
-      name: "Google/Gemini-2.0-Flash",
-      model: gemini("gemini-2.0-flash"),
+      name: "Google/Gemini-3.6-Flash",
+      model: gemini("gemini-3.6-flash"),
     });
   }
 
@@ -51,7 +51,9 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function generateWithFallback<T>(fn: (provider: ProviderConfig) => Promise<T>): Promise<T> {
+async function generateWithFallback<T>(
+  fn: (provider: ProviderConfig) => Promise<T>,
+): Promise<T> {
   const providers = getProviderChain();
   let lastError: unknown;
 
@@ -63,7 +65,9 @@ async function generateWithFallback<T>(fn: (provider: ProviderConfig) => Promise
       try {
         if (attempt > 0) {
           const delay = Math.pow(2, attempt) * 2000;
-          console.log(`[${provider.name}] Retry ${attempt}/${maxRetries} after ${delay}ms`);
+          console.log(
+            `[${provider.name}] Retry ${attempt}/${maxRetries} after ${delay}ms`,
+          );
           await sleep(delay);
         }
 
@@ -74,11 +78,15 @@ async function generateWithFallback<T>(fn: (provider: ProviderConfig) => Promise
       } catch (err) {
         lastError = err;
         const errMsg = err instanceof Error ? err.message : String(err);
-        console.warn(`[${provider.name}] Failed (attempt ${attempt + 1}): ${errMsg.slice(0, 200)}`);
+        console.warn(
+          `[${provider.name}] Failed (attempt ${attempt + 1}): ${errMsg.slice(0, 200)}`,
+        );
 
         if (attempt < maxRetries) continue;
 
-        console.warn(`[${provider.name}] Exhausted retries, trying next provider`);
+        console.warn(
+          `[${provider.name}] Exhausted retries, trying next provider`,
+        );
         break;
       }
     }
@@ -294,7 +302,10 @@ export async function generateMarketingKitFromTranscript(
 
     return { success: true, data: output };
   } catch (err) {
-    console.error("Marketing kit generation failed across all providers: ", err);
+    console.error(
+      "Marketing kit generation failed across all providers: ",
+      err,
+    );
     const message =
       err instanceof Error
         ? err.message
