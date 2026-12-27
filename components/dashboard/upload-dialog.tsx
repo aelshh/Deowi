@@ -10,9 +10,43 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Upload, FileAudio, XCircle } from "lucide-react";
+import { Upload, FileAudio, XCircle, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import axios from "axios";
+
+const REQUEST_TIMEOUT_MS = 15_000;
+const STALL_TIMEOUT_MS = 30_000;
+
+function extractErrorMessage(err: unknown): string {
+  if (axios.isAxiosError(err)) {
+    if (err.code === "ECONNABORTED") {
+      return "Request timed out. Please try again.";
+    }
+    const data = err.response?.data;
+    if (data && typeof data === "object") {
+      if ("error" in data && typeof data.error === "string" && data.error) {
+        return data.error;
+      }
+      if (
+        "message" in data &&
+        typeof data.message === "string" &&
+        data.message
+      ) {
+        return data.message;
+      }
+    } else if (typeof data === "string" && data.trim()) {
+      return data;
+    }
+    if (err.response?.status) {
+      return `Upload failed (HTTP ${err.response.status}).`;
+    }
+    if (err.code === "ERR_NETWORK") {
+      return "Network error while uploading to storage. Check your connection or browser Shields/extensions.";
+    }
+    return err.message || "Upload failed";
+  }
+  return err instanceof Error ? err.message : "Upload failed";
+}
 
 type MediaItem = {
   id: string;
@@ -41,10 +75,12 @@ export function UploadDialog({
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [uploadStage, setUploadStage] = useState<
+    "idle" | "preparing" | "uploading"
+  >("idle");
   const [progress, setProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const tempIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
@@ -86,11 +122,28 @@ export function UploadDialog({
     if (!file) return;
 
     setUploading(true);
+    setUploadStage("preparing");
     setUploadError(null);
     setProgress(0);
 
     const controller = new AbortController();
     abortRef.current = controller;
+
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const clearStallTimer = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
+    };
+    const resetStallTimer = () => {
+      clearStallTimer();
+      stallTimer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, STALL_TIMEOUT_MS);
+    };
 
     try {
       const urlRes = await axios.post(
@@ -103,12 +156,12 @@ export function UploadDialog({
         {
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
+          timeout: REQUEST_TIMEOUT_MS,
         },
       );
 
-      if (urlRes.data.error) {
-        const err = urlRes.data.error;
-        throw new Error(err || "Failed to get upload URL");
+      if (urlRes.data?.error) {
+        throw new Error(urlRes.data.error || "Failed to get upload URL");
       }
 
       const {
@@ -116,16 +169,28 @@ export function UploadDialog({
         storagePath,
       }: { signedUrl: string; storagePath: string } = urlRes.data;
 
+      setUploadStage("uploading");
+      resetStallTimer();
+
       await axios.put(signedUrl, file, {
-        headers: { "Content-Type": file.type },
+        headers: { "Content-Type": file.type || "application/octet-stream" },
         signal: controller.signal,
-        onUploadProgress: (e) => {
-          if (e.total) setProgress(Math.round(e.loaded * 100) / e.total);
+        onUploadProgress: (progressEvent) => {
+          resetStallTimer();
+          if (progressEvent.total) {
+            setProgress(
+              Math.min(
+                100,
+                Math.round((progressEvent.loaded * 100) / progressEvent.total),
+              ),
+            );
+          }
         },
       });
 
+      clearStallTimer();
+
       const tempId = crypto.randomUUID();
-      tempIdRef.current = tempId;
 
       onUploadSuccess?.({
         id: tempId,
@@ -134,6 +199,8 @@ export function UploadDialog({
         created_at: new Date().toISOString(),
       });
       setOpen(false);
+      setFile(null);
+      setProgress(0);
 
       axios
         .post(
@@ -141,31 +208,36 @@ export function UploadDialog({
           { storagePath },
           {
             headers: { "Content-Type": "application/json" },
+            timeout: REQUEST_TIMEOUT_MS,
           },
         )
         .then((res) => {
-          if (res.data.error) {
+          if (res.data?.error) {
             console.error("Upload complete failed:", res.data.error);
             onUploadError?.(tempId);
             return;
           }
           onUploadResolved?.(tempId, res.data.mediaId);
+        })
+        .catch((err) => {
+          console.error("Upload complete failed:", err);
+          onUploadError?.(tempId);
         });
     } catch (err) {
       if (axios.isCancel(err)) {
-        if (tempIdRef.current) {
-          onUploadError?.(tempIdRef.current);
+        if (timedOut) {
+          setUploadError(
+            "Upload stalled with no progress for 30s. Check your connection and try again.",
+          );
         }
-        tempIdRef.current = null;
         return;
       }
-      if (axios.isAxiosError(err) && err.response?.data.error)
-        setUploadError(err.response.data.error);
-      else {
-        setUploadError(err instanceof Error ? err.message : "Upload failed");
-      }
+      setUploadError(extractErrorMessage(err));
     } finally {
+      clearStallTimer();
+      abortRef.current = null;
       setUploading(false);
+      setUploadStage("idle");
     }
   };
 
@@ -188,13 +260,22 @@ export function UploadDialog({
           <div
             onDragOver={(e) => {
               e.preventDefault();
-              setDragOver(true);
+              if (!uploading) setDragOver(true);
             }}
             onDragLeave={() => setDragOver(false)}
-            onDrop={handleDrop}
-            onClick={() => inputRef.current?.click()}
+            onDrop={(e) => {
+              if (uploading) {
+                e.preventDefault();
+                return;
+              }
+              handleDrop(e);
+            }}
+            onClick={() => {
+              if (!uploading) inputRef.current?.click();
+            }}
             className={cn(
-              "flex cursor-pointer flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed p-6 text-center transition-all duration-200 sm:p-10",
+              "flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed p-6 text-center transition-all duration-200 sm:p-10",
+              uploading ? "cursor-not-allowed opacity-70" : "cursor-pointer",
               dragOver
                 ? "border-accent bg-accent/5"
                 : "border-border hover:border-border",
@@ -206,6 +287,7 @@ export function UploadDialog({
               name="mediaFile"
               accept="audio/*,video/*"
               className="hidden"
+              disabled={uploading}
               onChange={(e) => setFile(e.target.files?.[0] || null)}
             />
             {file ? (
@@ -249,15 +331,39 @@ export function UploadDialog({
               Cancel
             </Button>
             <Button type="submit" disabled={!file || uploading}>
-              Upload
+              {uploading ? (
+                <>
+                  <Loader2 className="mr-1.5 size-4 animate-spin" />
+                  {uploadStage === "preparing"
+                    ? "Preparing..."
+                    : "Uploading..."}
+                </>
+              ) : (
+                "Upload"
+              )}
             </Button>
           </div>
           {uploading && (
-            <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className="h-full rounded-full bg-gradient-to-r from-accent to-accent-secondary transition-all duration-300"
-                style={{ width: `${progress}%` }}
-              />
+            <div className="mt-3 space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>
+                  {uploadStage === "preparing"
+                    ? "Preparing upload..."
+                    : "Uploading to storage..."}
+                </span>
+                {uploadStage === "uploading" && <span>{progress}%</span>}
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className={cn(
+                    "h-full rounded-full bg-gradient-to-r from-accent to-accent-secondary transition-all duration-300",
+                    uploadStage === "preparing" && "animate-pulse",
+                  )}
+                  style={{
+                    width: uploadStage === "preparing" ? "100%" : `${progress}%`,
+                  }}
+                />
+              </div>
             </div>
           )}
         </form>

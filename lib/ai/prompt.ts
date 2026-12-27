@@ -25,45 +25,78 @@ interface ProviderConfig {
 function getProviderChain(): ProviderConfig[] {
   const chain: ProviderConfig[] = [];
 
-  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+  if (process.env.GROQ_API_KEY) {
     chain.push({
-      name: "Google/Gemini-3.6-Flash",
-      model: gemini("gemini-3.6-flash"),
+      name: "Groq/GPT-OSS-120B",
+      model: groq("openai/gpt-oss-120b"),
     });
   }
-  if (process.env.OPENROUTER_API_KEY) {
+  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
     chain.push({
-      name: "OpenRouter/Nemotron",
-      model: openrouter("nvidia/nemotron-3-ultra-550b-a55b:free"),
+      name: "Google/Gemini-2.5-Flash",
+      model: gemini("gemini-2.5-flash"),
     });
   }
   if (process.env.GROQ_API_KEY) {
     chain.push({
-      name: "Groq/Llama-3.3-70B",
-      model: groq("llama-3.3-70b-versatile"),
+      name: "Groq/Qwen3.8-27B",
+      model: groq("qwen/qwen3.8-27b"),
+    });
+  }
+  if (process.env.OPENROUTER_API_KEY) {
+    chain.push({
+      name: "OpenRouter/Nemotron-3.5-Lightning",
+      model: openrouter.chat("nvidia/nemotron-3.5-lightning:free"),
+    });
+  }
+  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+    chain.push({
+      name: "Google/Gemini-3.1-Flash-Lite",
+      model: gemini("gemini-3.1-flash-lite"),
     });
   }
 
   return chain;
 }
 
+function isNonRetryableError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes("quota") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("per day") ||
+    msg.includes("does not exist") ||
+    msg.includes("not found") ||
+    msg.includes("do not have access") ||
+    msg.includes("invalid api key") ||
+    msg.includes("unauthorized")
+  );
+}
+
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function generateWithFallback<T>(fn: (provider: ProviderConfig) => Promise<T>): Promise<T> {
+async function generateWithFallback<T>(
+  fn: (provider: ProviderConfig) => Promise<T>,
+): Promise<T> {
   const providers = getProviderChain();
+  if (providers.length === 0) {
+    throw new Error("No AI provider API keys configured");
+  }
   let lastError: unknown;
 
   for (let i = 0; i < providers.length; i++) {
     const provider = providers[i];
-    const maxRetries = 2;
+    const maxRetries = 1;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       try {
         if (attempt > 0) {
-          const delay = Math.pow(2, attempt) * 2000;
-          console.log(`[${provider.name}] Retry ${attempt}/${maxRetries} after ${delay}ms`);
+          const delay = Math.pow(2, attempt) * 1500;
+          console.log(
+            `[${provider.name}] Retry ${attempt}/${maxRetries} after ${delay}ms`,
+          );
           await sleep(delay);
         }
 
@@ -74,11 +107,22 @@ async function generateWithFallback<T>(fn: (provider: ProviderConfig) => Promise
       } catch (err) {
         lastError = err;
         const errMsg = err instanceof Error ? err.message : String(err);
-        console.warn(`[${provider.name}] Failed (attempt ${attempt + 1}): ${errMsg.slice(0, 200)}`);
+        console.warn(
+          `[${provider.name}] Failed (attempt ${attempt + 1}): ${errMsg.slice(0, 200)}`,
+        );
+
+        if (isNonRetryableError(err)) {
+          console.warn(
+            `[${provider.name}] Non-retryable error, trying next provider`,
+          );
+          break;
+        }
 
         if (attempt < maxRetries) continue;
 
-        console.warn(`[${provider.name}] Exhausted retries, trying next provider`);
+        console.warn(
+          `[${provider.name}] Exhausted retries, trying next provider`,
+        );
         break;
       }
     }
@@ -284,7 +328,9 @@ export async function generateMarketingKitFromTranscript(
     const output = await generateWithFallback(async (provider) => {
       const { output } = await generateText({
         model: provider.model,
-        maxOutputTokens: 32768,
+        maxRetries: 0,
+        maxOutputTokens: 8192,
+        abortSignal: AbortSignal.timeout(90_000),
         output: Output.object({ schema: marketingKitSchema }),
         system: marketingKitSystemPrompt,
         prompt: `Here is the raw transcript:  \n\n ${transcript} \n\nHere are the timestamp utterances from the recording: \n\n${summarizeUtterances(rawTimestamp)}`,
@@ -294,7 +340,10 @@ export async function generateMarketingKitFromTranscript(
 
     return { success: true, data: output };
   } catch (err) {
-    console.error("Marketing kit generation failed across all providers: ", err);
+    console.error(
+      "Marketing kit generation failed across all providers: ",
+      err,
+    );
     const message =
       err instanceof Error
         ? err.message
@@ -370,7 +419,9 @@ export async function generateBlogPostFromTranscript(
     const text = await generateWithFallback(async (provider) => {
       const { text } = await generateText({
         model: provider.model,
-        maxOutputTokens: 32768,
+        maxRetries: 0,
+        maxOutputTokens: 16384,
+        abortSignal: AbortSignal.timeout(90_000),
         system:
           blogPostSystemPrompt +
           "\n\nOUTPUT FORMAT: Start with a # Markdown heading for the title, then write the full blog post content below it. Return ONLY the markdown — no JSON, no wrapping.",
